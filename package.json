@@ -2,7 +2,7 @@
   "name": "nnyj-syntax-highlight",
   "displayName": "NNYJ Syntax Highlight",
   "description": "Custom syntax colors and inline Markdown rendering with headings, tables, math, images, and Mermaid.",
-  "version": "0.1.27",
+  "version": "0.1.28",
   "publisher": "nnyj",
   "engines": {
     "vscode": "^1.100.0"
@@ -35,7 +35,8 @@
     "onLanguage:markdoc",
     "onLanguage:mdc",
     "onLanguage:juliamarkdown",
-    "onLanguage:rmarkdown"
+    "onLanguage:rmarkdown",
+    "onLanguage:shellscript"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -335,6 +336,12 @@
           "type": "boolean",
           "default": true,
           "description": "Render Markdown inline. Turn off to keep only syntax colors and table borders."
+        },
+        "nnyjEditorStyling.epochHint.clock": {
+          "type": "string",
+          "enum": ["12h", "24h"],
+          "default": "12h",
+          "description": "Clock format of the dates shown after `.bash_history` timestamps."
         }
       }
     }

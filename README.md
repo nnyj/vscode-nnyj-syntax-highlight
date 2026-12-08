@@ -49,6 +49,10 @@ Fenced code blocks inside list items lose syntax highlighting for bash/sh/zsh, d
 
 `#` comment lines inside fenced bash/sh/zsh blocks are colored via programmatic decoration, working around a VS Code TextMate tokenization limitation that consumes the first content line before `source.shell` runs.
 
+### Bash history dates
+
+In `.bash_history`, each `#<epoch>` timestamp line shows its local date after the line, e.g. `#1796702479  2026-12-08 12:01 PM`. The file is unchanged. `nnyjEditorStyling.epochHint.clock` picks `12h` (default) or `24h`.
+
 ### Markdown preview
 
 - The built-in preview colors arrows, colons, brackets, comments, `==highlight==`, and `__highlight__` like the editor.

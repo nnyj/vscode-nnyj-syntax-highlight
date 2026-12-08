@@ -1,6 +1,7 @@
 const vscode = require('vscode');
 const indented_table = require('./indented_table');
 const shell_comment = require('./shell_comment');
+const epoch_hint = require('./epoch_hint');
 const { preview_highlight } = require('./preview_highlight');
 
 let stop_inline;
@@ -8,6 +9,7 @@ let stop_inline;
 function activate(context) {
   indented_table.register(context);
   shell_comment.register(context);
+  epoch_hint.register(context);
   let inline_extension;
   let inline_context;
   let inline_api;
@@ -48,6 +50,7 @@ function deactivate() {
   stop_inline?.();
   indented_table.dispose();
   shell_comment.dispose();
+  epoch_hint.dispose();
 }
 
 module.exports = { activate, deactivate };

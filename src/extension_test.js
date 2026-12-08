@@ -46,7 +46,7 @@ describe('combined extension lifecycle', () => {
   it('keeps custom styling active while unloading and restarting inline rendering', () => {
     const extension = load_extension(true);
     expect(extension.api.inline).toBeDefined();
-    expect(extension.custom_module.register).toHaveBeenCalledTimes(2);
+    expect(extension.custom_module.register).toHaveBeenCalledTimes(3);
     extension.set_enabled(false);
     expect(extension.api.inline).toBeUndefined();
     expect(extension.stop_renderer).toHaveBeenCalledOnce();

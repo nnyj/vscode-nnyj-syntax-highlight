@@ -29,6 +29,7 @@
 | `syntaxes/`                                        | TextMate syntax colors                                         |
 | `src/indented_table.js`                            | Table row borders                                              |
 | `src/shell_comment.js`                             | Shell comment colors                                           |
+| `src/epoch_hint.js`                                | `.bash_history` timestamp dates                                |
 | `src/preview_highlight.js`, `preview/preview.css`  | Markdown preview colors                                        |
 | `src/notebook_preview.js`                          | Notebook Markdown cell colors                                  |
 | `src/inline/parser/`                               | Markdown recognition and normalized decoration offsets         |
