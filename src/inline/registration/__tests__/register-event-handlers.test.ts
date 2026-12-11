@@ -79,6 +79,7 @@ describe('registerEventHandlers', () => {
       recreateColorDependentTypes: vi.fn(),
       clearMathDecorationCache: vi.fn(),
       tableCoordinator: { enterTable: vi.fn(() => false), documentChanged: vi.fn() },
+      mermaidCoordinator: { documentChanged: vi.fn() },
     };
 
     registerEventHandlers(decorator as any, { setEnabled: vi.fn() } as any);
@@ -184,7 +185,8 @@ describe('registerEventHandlers', () => {
     const background_editor = make_editor('/background.md');
     const active_editor = make_editor('/active.md');
     (vscode.window as any).visibleTextEditors = [background_editor, active_editor];
-    const decorator = { redrawUnfocused: vi.fn(), updateDecorationsForDocument: vi.fn(), tableCoordinator: { documentChanged: vi.fn() } };
+    const decorator = { redrawUnfocused: vi.fn(), updateDecorationsForDocument: vi.fn(), tableCoordinator: { documentChanged: vi.fn() },
+      mermaidCoordinator: { documentChanged: vi.fn() } };
     registerEventHandlers(decorator as any, { setEnabled: vi.fn() } as any);
 
     (vscode.window as any).activeTextEditor = active_editor;

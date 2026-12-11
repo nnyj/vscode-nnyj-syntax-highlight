@@ -1,5 +1,7 @@
 import { randomBytes } from 'crypto';
-import { commands, Event, extensions, TextDocumentContentChangeEvent, TextEditor, ViewColumn, Webview, WebviewOptions, window, workspace } from 'vscode';
+import { readFile, stat } from 'fs/promises';
+import { join } from 'path';
+import { commands, env, Event, extensions, TextDocumentContentChangeEvent, TextEditor, ViewColumn, Webview, WebviewOptions, window, workspace } from 'vscode';
 import { getEditorLineHeight } from '../mermaid/mermaid-renderer';
 import { logWarn } from '../logging';
 
@@ -224,6 +226,26 @@ export class OpenBlocks {
   }
 }
 
+let hides_rows: Promise<boolean> | undefined;
+
+/**
+ * Running workbench hides the rows below an inset with `hiddenRows`: patched by `inset resize` from
+ * vscode_workbench_patch.js, which adds this marker. Read once per extension host. A file written after the extension
+ * host started is not running yet: the patch script writes it on the first start of a new VS Code version, the window
+ * runs the old file until a restart.
+ */
+export function workbenchHidesRows(): Promise<boolean> {
+  return hides_rows ??= (async () => {
+    const hostStart = Date.now() - process.uptime() * 1000;
+    try {
+      const workbench = join(env.appRoot, 'out', 'vs', 'workbench', 'workbench.desktop.main.js');
+      return (await stat(workbench)).mtimeMs < hostStart && (await readFile(workbench, 'utf8')).includes('nnyj-table-rows');
+    } catch {
+      return false;
+    }
+  })();
+}
+
 /** Visual column of `character` on 0-based `line`, tabs expanded to the editor's tab size. */
 export function visualColumn(editor: TextEditor, line: number, character: number): number {
   const line_text = editor.document.lineAt(line).text;
@@ -275,7 +297,7 @@ function buildInsetHtml(spec: InsetSpec): string {
       };
       addEventListener('click', event => handle_click(event.target, event.detail));
       // Patched workbench relays presses as zoneMouse, since the zone never takes the mouse itself
-      if (sized) vscode.postMessage({ zoneMouse: true });
+      if (document.querySelector('[data-cell]')) vscode.postMessage({ zoneMouse: true });
       let anchor;
       addEventListener('message', event => {
         if (event.data?.ping) return vscode.postMessage({ pong: true });

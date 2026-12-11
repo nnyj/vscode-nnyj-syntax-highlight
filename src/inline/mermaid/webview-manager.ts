@@ -171,6 +171,35 @@ export class MermaidWebviewManager {
       return firstNonEmptyLine.split(/\\s+/)[0] || 'unknown';
     }
 
+    // Recipe of the "vscode" theme in the built-in Mermaid extension, so inline diagrams match its diagram tab.
+    // Each variable takes the first workbench color that is set.
+    const FOREGROUND = ['charts-foreground', 'editor-foreground', 'foreground'];
+    const LINE = ['chart-line', 'charts-lines', 'editor-foreground', 'foreground'];
+    const BORDER = ['chart-line', 'editorWidget-border', 'focusBorder'];
+    const QUOTE_BORDER = ['textBlockQuote-border', 'editorWidget-border'];
+    const THEME_COLORS = {
+      background: ['editor-background'], textColor: FOREGROUND, lineColor: LINE, titleColor: FOREGROUND,
+      primaryColor: ['editorWidget-background'], primaryTextColor: FOREGROUND, primaryBorderColor: BORDER,
+      mainBkg: ['editorWidget-background'], nodeBorder: BORDER,
+      secondaryColor: ['input-background', 'editorWidget-background'], secondaryTextColor: ['input-foreground', 'foreground'],
+      secondaryBorderColor: ['input-border', 'editorWidget-border'],
+      tertiaryColor: ['textBlockQuote-background', 'input-background'], tertiaryTextColor: ['foreground'],
+      tertiaryBorderColor: QUOTE_BORDER,
+      clusterBkg: ['editor-background'], clusterBorder: ['chart-guide', 'editorWidget-border'],
+      noteBkgColor: ['textBlockQuote-background', 'editorWidget-background'], noteTextColor: ['foreground'],
+      noteBorderColor: QUOTE_BORDER, edgeLabelBackground: ['editor-background'],
+      fontFamily: ['font-family'], fontSize: ['font-size'],
+    };
+    function themeVariables(darkMode) {
+      const style = getComputedStyle(document.documentElement);
+      const variables = { darkMode };
+      for (const [name, colors] of Object.entries(THEME_COLORS)) {
+        const value = colors.map((color) => style.getPropertyValue('--vscode-' + color).trim()).find(Boolean);
+        if (value) variables[name] = value;
+      }
+      return variables;
+    }
+
     
     window.addEventListener('message', async (event) => {
       const data = event.data;
@@ -185,8 +214,10 @@ export class MermaidWebviewManager {
       try {
         // Initialize Mermaid with theme and font settings
         mermaid.initialize({
-          theme: data.darkMode ? 'dark' : 'default',
-          fontFamily: data.fontFamily || undefined,
+          theme: 'base',
+          themeVariables: themeVariables(data.darkMode),
+          // The built-in tab wraps labels at 120px
+          flowchart: { subGraphTitleMargin: { top: 8, bottom: 8 }, wrappingWidth: 120 },
           startOnLoad: false,
           securityLevel: 'strict',
         });
@@ -286,7 +317,8 @@ export class MermaidWebviewManager {
       // Clear timeout since we received the response
       clearTimeout(timeoutId);
       // message.svg should always be present for RenderResponse with requestId
-      const svg = message.svg || '';
+      // Mermaid serializes html labels as html, the xml parsers downstream nest the text after an unclosed <br> in it
+      const svg = (message.svg || '').replace(/<br\s*>/gi, '<br/>');
       resolve(svg);
       this.pendingRenders.delete(requestId);
       return;

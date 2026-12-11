@@ -37,6 +37,7 @@ import {
   renderMermaidSvgNatural,
 } from '../mermaid-renderer';
 import { MermaidWebviewManager } from '../webview-manager';
+import { processSvg } from '../svg-processor';
 
 function create_context(): vscode.ExtensionContext {
   return {
@@ -180,5 +181,17 @@ describe('Mermaid webview lifecycle', () => {
 
     expect(vscode_mocks.execute_command).toHaveBeenCalledTimes(1);
     expect(vscode_mocks.execute_command).toHaveBeenCalledWith('mdInline.mermaidRenderer.focus');
+  });
+
+  it('keeps the text after a label line break, which xml parsing would nest in an unclosed <br>', async () => {
+    const manager = new MermaidWebviewManager();
+    const post_message = vi.fn();
+    manager.setWebviewView({ webview: { postMessage: post_message } } as unknown as vscode.WebviewView);
+    const result = manager.requestSvg({ source: 'graph TD', darkMode: true });
+    const { requestId } = post_message.mock.calls[0][0];
+    manager.handleWebviewMessage({ requestId, svg: '<svg viewBox="0 0 10 10"><foreignObject><p>first<br>second</p></foreignObject></svg>' });
+
+    expect(processSvg(await result, 10)).toContain('<p>first<br/>second</p>');
+    manager.dispose();
   });
 });

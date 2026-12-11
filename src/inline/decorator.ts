@@ -63,10 +63,8 @@ export class Decorator {
   private skipDecorationsInDiffView = true;
 
   private decorationTypes: DecorationTypeRegistry;
-  // One decoration type per diagram line slice, unused ones are disposed on each apply
-  private mermaidDecorations = new MermaidDiagramDecorations(1000);
-  private readonly mermaidCoordinator = new MermaidUpdateCoordinator(
-    this.mermaidDecorations,
+  readonly mermaidCoordinator = new MermaidUpdateCoordinator(
+    new MermaidDiagramDecorations(),
     PERFORMANCE_CONSTANTS.MERMAID_MAX_CONCURRENCY,
     () => this.updateDecorationsForSelection()
   );

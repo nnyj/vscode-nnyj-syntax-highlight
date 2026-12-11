@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
-import * as cheerio from 'cheerio';
-import { ColorThemeKind, Position, Range, TextEditor, window, workspace } from 'vscode';
+import { randomBytes } from 'crypto';
+import { ColorThemeKind, Position, Range, TextDocumentChangeEvent, TextEditor, ViewColumn, WebviewPanel, window, workspace } from 'vscode';
 import type { MermaidBlock } from '../parser';
 import { mapNormalizedToOriginal } from '../position-mapping';
 import {
@@ -15,7 +15,7 @@ import { processSvg } from '../mermaid/svg-processor';
 import { LRUCache } from '../utils/lru-cache';
 import { MermaidDiagramDecorations } from './mermaid-diagram-decorations';
 import { createRange, isSelectionOrCursorInsideOffsets } from './editor-decoration-applier';
-import { EditorInsets, InsetSpec, OpenBlocks, visualColumn } from './editor_insets';
+import { EditorInsets, InsetSpec, OpenBlocks, visualColumn, workbenchHidesRows } from './editor_insets';
 import { logWarn } from '../logging';
 
 type MermaidBlockKeyCacheEntry = {
@@ -26,7 +26,7 @@ type MermaidBlockKeyCacheEntry = {
 };
 
 /** Natural-size diagram, scaled down to maxWidth only. */
-type SizedSvg = { svg: string; width: number; height: number };
+type SizedSvg = { svg: string; height: number };
 
 const mermaidBlockKeyCache = new WeakMap<MermaidBlock, MermaidBlockKeyCacheEntry>();
 
@@ -88,28 +88,63 @@ function sizeSvg(naturalSvg: string, maxWidth: number): SizedSvg | undefined {
   }
   const scale = Math.min(1, maxWidth / viewBox[2]);
   const height = Math.max(1, Math.round(viewBox[3] * scale));
-  return { svg: processSvg(naturalSvg, height, maxWidth), width: Math.round(viewBox[2] * scale), height };
+  return { svg: processSvg(naturalSvg, height, maxWidth), height };
 }
 
-/** Horizontal slice [from, from + height) px of a sized SVG, cut by shrinking its viewBox. */
-function cropSvg(sized: SizedSvg, from: number, height: number): string {
-  const $ = cheerio.load(sized.svg, { xmlMode: true });
-  const svgNode = $('svg').first();
-  const viewBox = (svgNode.attr('viewBox') ?? '').trim().split(/[\s,]+/).map(Number);
-  if (viewBox.length !== 4) {
-    return sized.svg;
+let diagram_tab: WebviewPanel | undefined;
+
+/** Shows a diagram in one reused tab in the active editor group: drag pans, wheel zooms at the pointer, double click fits it to the tab. */
+function showDiagramTab(data_uri: string): void {
+  if (diagram_tab) {
+    diagram_tab.reveal(ViewColumn.Active);
+  } else {
+    diagram_tab = window.createWebviewPanel('mdInline.mermaidDiagram', 'Mermaid Diagram', ViewColumn.Active, { enableScripts: true });
+    diagram_tab.onDidDispose(() => { diagram_tab = undefined; });
   }
-  const unitsPerPx = viewBox[3] / sized.height;
-  svgNode.attr('viewBox', `${viewBox[0]} ${viewBox[1] + from * unitsPerPx} ${viewBox[2]} ${height * unitsPerPx}`);
-  svgNode.attr('height', `${height}px`);
-  return svgNode.toString();
+  const nonce = randomBytes(16).toString('base64');
+  diagram_tab.webview.html = '<!DOCTYPE html><html><head>' +
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">` +
+    '</head><body style="margin: 0; padding: 0; height: 100vh; overflow: hidden; cursor: grab;">' +
+    `<img src="${data_uri}" draggable="false" style="display: block; max-width: none; max-height: none; transform-origin: 0 0;">` +
+    `<script nonce="${nonce}">
+      const img = document.querySelector('img');
+      let scale = 1, x = 0, y = 0;
+      // Width, not a scale transform, so the svg stays sharp
+      const apply = () => {
+        img.style.width = img.naturalWidth * scale + 'px';
+        img.style.transform = 'translate(' + x + 'px, ' + y + 'px)';
+      };
+      const fit = () => {
+        scale = Math.min(innerWidth / img.naturalWidth, innerHeight / img.naturalHeight) * 0.95;
+        x = (innerWidth - img.naturalWidth * scale) / 2;
+        y = (innerHeight - img.naturalHeight * scale) / 2;
+        apply();
+      };
+      img.complete ? fit() : img.addEventListener('load', fit);
+      addEventListener('dblclick', fit);
+      addEventListener('pointerdown', event => document.body.setPointerCapture(event.pointerId));
+      addEventListener('pointermove', event => {
+        if (!event.buttons) return;
+        x += event.movementX;
+        y += event.movementY;
+        apply();
+      });
+      addEventListener('wheel', event => {
+        event.preventDefault();
+        const factor = Math.min(20, Math.max(0.05, scale * Math.exp(-event.deltaY * 0.002))) / scale;
+        x = event.clientX - (event.clientX - x) * factor;
+        y = event.clientY - (event.clientY - y) * factor;
+        scale *= factor;
+        apply();
+      }, { passive: false });
+    </script></body></html>`;
 }
 
 /**
  * Renders Mermaid blocks.
- * Inset mode (workbench patch extension installed and enabled): the natural-size diagram covers the code block lines,
- * overflow continues in an inset below the closing fence, pushing text down.
- * An empty cursor inside the block shows raw code, with the full diagram in the inset as a live preview.
+ * Inset mode (workbench patch extension installed and enabled, running workbench with the patch): the natural-size
+ * diagram shows in an inset below the opening fence, whose text is hidden, and the workbench hides the rest of the block.
+ * A selection in the block shows the source, with the diagram in an inset below the closing fence as a live preview.
  * Fallback: diagram squeezed into the code block lines.
  */
 export class MermaidUpdateCoordinator {
@@ -119,6 +154,8 @@ export class MermaidUpdateCoordinator {
   private readonly insets: EditorInsets;
   private readonly openBlocks = new OpenBlocks();
   private readonly naturalSvgCache = new LRUCache<string, Promise<string>>(50);
+  private readonly hideFence = window.createTextEditorDecorationType({ opacity: '0' });
+  private hidesRows = false;
 
   /** Drops pending renders of `editor`, or of every editor. */
   cancel(editor?: TextEditor): void {
@@ -132,17 +169,31 @@ export class MermaidUpdateCoordinator {
     onInsetsChange: () => void
   ) {
     this.insets = new EditorInsets(onInsetsChange);
+    void workbenchHidesRows().then(hides => {
+      this.hidesRows = hides;
+      if (hides) onInsetsChange();
+    });
+  }
+
+  /** Call before the render of a content change. */
+  documentChanged(event: TextDocumentChangeEvent): void {
+    for (const editor of window.visibleTextEditors) {
+      if (editor.document === event.document) this.insets.dropTouched(editor, event.contentChanges);
+    }
   }
 
   clear(editor: TextEditor): void {
     this.insets.dispose(editor);
     this.mermaidDecorations.clear(editor);
+    editor.setDecorations(this.hideFence, []);
   }
 
   dispose(): void {
     this.cancel();
     this.insets.dispose();
     this.mermaidDecorations.dispose();
+    this.hideFence.dispose();
+    diagram_tab?.dispose();
   }
 
   async update(
@@ -156,8 +207,7 @@ export class MermaidUpdateCoordinator {
     this.updateTokens.set(editor, token);
     const isStale = () => this.updateTokens.get(editor) !== token || editor.document.version !== documentVersion;
     if (mermaidBlocks.length === 0) {
-      this.insets.dispose(editor);
-      this.mermaidDecorations.clear(editor);
+      this.clear(editor);
       editor.setDecorations(hoverIndicatorDecorationType as never, []);
       return;
     }
@@ -168,7 +218,7 @@ export class MermaidUpdateCoordinator {
       : 'default';
     const fontFamily = workspace.getConfiguration('editor').get<string>('fontFamily');
 
-    if (this.insets.supported) {
+    if (this.hidesRows && this.insets.supported) {
       await this.updateWithInsets(editor, mermaidBlocks, normalizedText, isStale, theme, fontFamily, hoverIndicatorDecorationType);
       return;
     }
@@ -253,6 +303,7 @@ export class MermaidUpdateCoordinator {
     }
 
     this.mermaidDecorations.apply(editor, rangesByKey, dataUrisByKey);
+    editor.setDecorations(this.hideFence, []);
     editor.setDecorations(hoverIndicatorDecorationType as never, indicatorRanges);
   }
 
@@ -268,9 +319,8 @@ export class MermaidUpdateCoordinator {
     const lineHeight = getEditorLineHeight();
     const fontSize = workspace.getConfiguration('editor').get<number>('fontSize', 14);
     const maxWidth = Math.round(fontSize * 0.6 * 200);
-    const rangesByKey = new Map<string, Range[]>();
-    const dataUrisByKey = new Map<string, string>();
     const wantedInsets = new Map<string, InsetSpec>();
+    const fenceLines: Range[] = [];
     const open = this.openBlocks.get(editor, mermaidBlocks.flatMap(block => {
       const range = createRange(editor, block.startPos, block.endPos, normalizedText);
       return range ? [{ startLine: range.start.line, endLine: range.end.line }] : [];
@@ -289,47 +339,33 @@ export class MermaidUpdateCoordinator {
         logWarn('Mermaid render failed', error);
         const width = Math.max(400, block.numLines * 20);
         const height = Math.max(3, block.numLines) * 20;
-        sized = { svg: createErrorSvg(errorMessageOf(error), width, height, theme === 'dark'), width, height };
+        sized = { svg: createErrorSvg(errorMessageOf(error), width, height, theme === 'dark'), height };
       }
       if (!sized || isStale()) return;
 
       const document = editor.document;
       const fenceEndLine = document.positionAt(mapNormalizedToOriginal(block.endPos - 1, normalizedText)).line;
       const indent = visualColumn(editor, range.start.line, range.start.character);
-      const blockHeight = (block.numLines + 2) * lineHeight;
+      // Open: source with the diagram below the closing fence. Closed: diagram below the hidden opening fence text,
+      // the patched workbench hides the rows through the closing fence.
       const cursorInside = open.has(range.start.line);
-      const insetFrom = cursorInside ? 0 : blockHeight;
-
-      if (!cursorInside) {
-        // One slice per code block line: a single tall image on the first line vanishes once that line scrolls off
-        const topHeight = Math.min(sized.height, blockHeight);
-        for (let offset = 0, line = range.start.line; offset < topHeight && line < document.lineCount; offset += lineHeight, line++) {
-          const sliceHeight = Math.min(lineHeight, topHeight - offset);
-          const decorationKey = `${key}|slice|${offset}|${sliceHeight}`;
-          if (!dataUrisByKey.has(decorationKey)) {
-            dataUrisByKey.set(decorationKey, svgToDataUri(cropSvg(sized, offset, sliceHeight)));
-          }
-          const ranges = rangesByKey.get(decorationKey) ?? [];
-          ranges.push(document.lineAt(line).range);
-          rangesByKey.set(decorationKey, ranges);
-        }
-      }
-
-      if (sized.height > insetFrom) {
-        const insetHeight = sized.height - insetFrom;
-        const dataUri = svgToDataUriBase64(insetFrom === 0 ? sized.svg : cropSvg(sized, insetFrom, insetHeight));
-        wantedInsets.set(`${fenceEndLine}|${indent}|${key}|${insetFrom}`, {
-          line: fenceEndLine,
-          lines: Math.ceil(insetHeight / lineHeight),
-          indent,
-          body: `<img src="${dataUri}" style="display: block;">`,
-        });
-      }
+      const line = cursorInside ? fenceEndLine : range.start.line;
+      if (!cursorInside) fenceLines.push(document.lineAt(line).range);
+      const data_uri = svgToDataUriBase64(sized.svg);
+      wantedInsets.set(`${line}|${indent}|${key}`, {
+        line,
+        lines: Math.ceil(sized.height / lineHeight),
+        indent,
+        body: `<img data-cell="" src="${data_uri}" style="display: block;">`,
+        onClick: () => showDiagramTab(data_uri),
+        hiddenRows: cursorInside ? undefined : fenceEndLine - line,
+      });
     });
 
     if (isStale()) return;
     this.insets.sync(editor, wantedInsets);
-    this.mermaidDecorations.apply(editor, rangesByKey, dataUrisByKey);
+    this.mermaidDecorations.clear(editor);
+    editor.setDecorations(this.hideFence, fenceLines);
     editor.setDecorations(hoverIndicatorDecorationType as never, []);
   }
 

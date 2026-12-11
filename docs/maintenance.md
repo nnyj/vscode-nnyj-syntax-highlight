@@ -11,7 +11,7 @@
 
 - **Fallback:**
   - Patched workbench is the main path. Without it, plain decorations, no new workarounds for unpatched builds.
-  - Running workbench without the current patch marker: tables use decorations, see `workbenchHidesRows`.
+  - Running workbench without the current patch marker: tables and Mermaid diagrams use decorations, see `workbenchHidesRows`.
 
 - **Workbench patch:**
   - Changed `vscode_workbench_patch.js`: bump `workbench_patch/package.json` version, the extension reruns the script on it.
@@ -64,17 +64,18 @@
   - An inset disposed by VS Code triggers one more render per key while its editor shows.
   - A wheel gesture stays routed to the inset iframe after it scrolls away from the pointer. Insets forward wheel events, which stalls.
 
-- Table rows:
+- Hidden rows, tables and Mermaid diagrams:
   - The inset html holds `data-zone-rows`, `zone_bridge` hides the rows with `setHiddenAreas` under the source `nnyj-table-rows`. Every editor, background and split ones too, hides its own.
   - VS Code merges the sources, folds keep their own. VS Code keeps a source's ranges unmoved on edits, so `zone_bridge` resets them from model decorations on every content change.
   - A model flush drops the hidden areas, `zone_bridge` sets them again with `force`.
   - A disposed zone's rows show on the next frame, so a zone replaced in the same frame, e.g. after an edit above, leaves no gap. A cursor in the shown rows is revealed.
   - VS Code keeps the scroll top when a zone above the viewport is added, resized or removed. `zone_bridge` scrolls along, so the text stays.
-  - VS Code leaves a cursor in hidden rows, e.g. set by Ctrl+G or Find. A selection with both ends in a table shows its source.
-  - Tables render as insets only when the running workbench holds the `nnyj-table-rows` marker, read once at activation.
+  - VS Code leaves a cursor in hidden rows, e.g. set by Ctrl+G or Find. A selection with both ends in a table or Mermaid block shows its source.
+  - Tables and Mermaid diagrams render as insets only when the running workbench holds the `nnyj-table-rows` marker, read once per extension host by `workbenchHidesRows`.
 
 - Background editors render through `Decorator.redrawUnfocused`. Mermaid render tokens are per editor, so these renders keep the active editor's render.
-- Mermaid decorations use one SVG slice per code block line, a single tall image vanishes once its first line scrolls off.
+- A closed Mermaid block shows its diagram in an inset below the opening fence, whose text is hidden. The rows through the closing fence are hidden, so no source text or indent guide shows beside the diagram.
+- An open Mermaid block shows its source, with the diagram in an inset below the closing fence.
 
 ## Mermaid
 

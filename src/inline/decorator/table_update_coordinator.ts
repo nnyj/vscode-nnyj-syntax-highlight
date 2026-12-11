@@ -1,12 +1,11 @@
-import { commands, env, Position, Selection, TextDocumentChangeEvent, TextEditor, TextEditorSelectionChangeEvent, TextEditorSelectionChangeKind, Uri, window } from 'vscode';
+import { commands, Position, Selection, TextDocumentChangeEvent, TextEditor, TextEditorSelectionChangeEvent, TextEditorSelectionChangeKind, Uri, window } from 'vscode';
 import { readFileSync } from 'fs';
-import { readFile, stat } from 'fs/promises';
 import { join } from 'path';
 import type { TableBlock } from '../parser';
 import type { MarkdownParseCache } from '../markdown-parse-cache';
 import { cellLevels, LEVEL_COLORS } from '../parser/table_levels';
 import { getEditorLineHeight } from '../mermaid/mermaid-renderer';
-import { EditorInsets, InsetSpec, OpenBlocks, visualColumn } from './editor_insets';
+import { EditorInsets, InsetSpec, OpenBlocks, visualColumn, workbenchHidesRows } from './editor_insets';
 import { resolveLinkTarget } from '../link-targets';
 import { logWarn } from '../logging';
 
@@ -154,21 +153,6 @@ function openLink(href: string, documentUri: Uri): void {
     ? commands.executeCommand(target.command, ...target.args)
     : commands.executeCommand('vscode.open', target.uri);
   opened.then(undefined, error => logWarn('Failed to open link', error));
-}
-
-/**
- * Running workbench hides table rows: patched by `inset resize` from vscode_workbench_patch.js, which adds this marker.
- * A file written after the extension host started is not running yet: the patch script writes it on the first start
- * of a new VS Code version, the window runs the old file until a restart.
- */
-async function workbenchHidesRows(): Promise<boolean> {
-  const hostStart = Date.now() - process.uptime() * 1000;
-  try {
-    const workbench = join(env.appRoot, 'out', 'vs', 'workbench', 'workbench.desktop.main.js');
-    return (await stat(workbench)).mtimeMs < hostStart && (await readFile(workbench, 'utf8')).includes('nnyj-table-rows');
-  } catch {
-    return false;
-  }
 }
 
 /** Sets `key` as the newest entry of a bounded cache, false when it already held `lines`. */

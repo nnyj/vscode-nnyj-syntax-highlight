@@ -92,6 +92,52 @@ DRAG_TEXT = ("".join(f"Line {n} of prose above the table.\n" for n in range(12))
 END_TABLE_TEXT = "# End\n\nText.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n"
 
 
+# Mermaid block on 0-based lines 4-18, indented, with blank lines inside.
+# No other line is indented, so any indent guide belongs to the block.
+MERMAID_TEXT = """# Diagram
+
+Text above.
+
+```mermaid
+graph TD
+    subgraph host["Host"]
+        app["App server\\nsecond line"]
+
+        subgraph vm["VM"]
+            web["web"]
+            db["db"]
+        end
+    end
+
+    user["user"]
+
+    user --> web --> db --> app
+```
+
+Text below.
+"""
+
+GUIDES_JS = r"""
+() => [...document.querySelectorAll('.monaco-editor')]
+  .filter(editor => (editor.getAttribute('data-uri') || '').endsWith('.md'))
+  .flatMap(editor => [...editor.querySelectorAll('.view-overlays .core-guide')])
+  .filter(guide => guide.getBoundingClientRect().height > 0).length
+"""
+
+
+# Point inside the first inset zone, near its top left, where the diagram is
+ZONE_POINT_JS = r"""
+() => {
+  const rect = document.querySelector('.monaco-editor[data-uri$=".md"] .view-zones > div iframe').getBoundingClientRect();
+  return { x: rect.left + 60, y: rect.top + 30 };
+}
+"""
+
+MERMAID_TAB_JS = """
+  return vscode.window.tabGroups.all.flatMap(group => group.tabs)
+    .some(tab => (tab.input?.viewType ?? '').includes('mdInline.mermaidDiagram'))"""
+
+
 def long_table_text():
   rows = "".join(f"| a{n} | b{n} |\n" for n in range(300))
   tail = "".join(f"Tail line {n}\n" for n in range(200))
@@ -835,11 +881,45 @@ def check_drag_diff(vsc):
     f"open {opened}, {moved} layout, {zones} inset")
 
 
+def check_mermaid(vsc):
+  """A closed Mermaid block shows only its diagram: rows hidden, no indent guides, a cursor inside shows the source."""
+  vsc.close_all()
+  path = vsc.new_file(MERMAID_TEXT)
+  lines = MERMAID_TEXT.split("\n")
+  start = lines.index("```mermaid")
+  end = lines.index("```", start + 1)
+  rows = list(range(start + 1, end + 1))
+  vsc.open_file(path)
+  vsc.focus_editor()
+  wait_for(vsc.zone_count, lambda count: count > 0, 30.0)
+  info = wait_for(lambda: vsc.editor_info(path), lambda value: hidden_lines(value) == rows, 3.0)
+  guides = wait_for(lambda: vsc.page.evaluate(GUIDES_JS), lambda count: count == 0, 2.0)
+  report("mermaid closed hides rows and guides", hidden_lines(info) == rows and guides == 0,
+    f"hidden {rows}, 0 indent guides", f"hidden {hidden_lines(info)}, {guides} guides")
+  vsc.set_cursor(start + 3, 4)
+  info = wait_for(lambda: vsc.editor_info(path), lambda value: hidden_lines(value) == [], 3.0)
+  zones = wait_for(vsc.zone_count, lambda count: count == 1)
+  report("mermaid cursor inside shows source", hidden_lines(info) == [] and zones == 1,
+    "no hidden lines, 1 preview zone", f"hidden {hidden_lines(info)}, {zones} zones")
+  vsc.set_cursor(0)
+  info = wait_for(lambda: vsc.editor_info(path), lambda value: hidden_lines(value) == rows, 3.0)
+  report("mermaid cursor out hides rows again", hidden_lines(info) == rows, f"hidden {rows}", f"hidden {hidden_lines(info)}")
+  point = vsc.page.evaluate(ZONE_POINT_JS)
+  # The new inset takes presses once its webview has loaded
+  for _ in range(3):
+    vsc.page.mouse.dblclick(point["x"], point["y"])
+    tab = wait_for(lambda: vsc.ext(MERMAID_TAB_JS), bool, 2.0)
+    if tab:
+      break
+  report("mermaid double click opens the diagram tab", bool(tab), "a Mermaid preview tab", f"tab {tab}")
+
+
 SCENARIOS = [
   check_render, check_cursor_in_out, check_external_edits, check_background_scroll, check_arrows, check_goto_line,
   check_find_opens, check_folding, check_alt_click_fold_others, check_broken_table, check_above_viewport, check_split,
   check_drag_select,
   check_drag_diff,
+  check_mermaid,
 ]
 
 

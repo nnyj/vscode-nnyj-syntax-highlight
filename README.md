@@ -19,7 +19,7 @@ Custom Markdown and Terraform syntax colors with inline Markdown rendering in th
 
 - Headings, emphasis, links, lists, tables, code, images, math, and Mermaid use editor decorations.
 - Images alone on their line render inline, local files reload on change.
-- With the [workbench patch extension](workbench_patch/README.md) installed, images and Mermaid diagrams render full size in a box below their lines, pushing text down.
+- With the [workbench patch extension](workbench_patch/README.md) installed, images render full size in a box below their line, pushing text down. Mermaid diagrams render full size in place of their code block, a cursor in the block shows its source. Double-clicking a diagram opens it in a pan and zoom tab.
 - Without it, images are drawn over their line and the blank lines below it, Mermaid diagrams are fitted into their code block lines.
 - With it, tables outside the cursor render as wrapped HTML below their header line, with the rows hidden. Moving the cursor into a table, a Find match in it or double-clicking a cell shows the source.
 - Fenced code blocks get a background from the fence column to the right edge, wrapped rows included. Fence lines stay visible and uncolored, so adjacent blocks stay apart.
