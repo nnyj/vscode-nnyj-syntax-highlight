@@ -2,7 +2,7 @@
   "name": "nnyj-syntax-highlight",
   "displayName": "NNYJ Syntax Highlight",
   "description": "Custom syntax colors and inline Markdown rendering with headings, tables, math, images, and Mermaid.",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "publisher": "nnyj",
   "engines": {
     "vscode": "^1.100.0"
@@ -339,7 +339,10 @@
         },
         "nnyjEditorStyling.epochHint.clock": {
           "type": "string",
-          "enum": ["12h", "24h"],
+          "enum": [
+            "12h",
+            "24h"
+          ],
           "default": "12h",
           "description": "Clock format of the dates shown after `.bash_history` timestamps."
         }

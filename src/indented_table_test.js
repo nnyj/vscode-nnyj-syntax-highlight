@@ -152,6 +152,21 @@ describe('table cell levels', () => {
     ]);
   });
 
+  it('scales a K, M, B or T suffix right after the number', () => {
+    const tables = load_tables('| CTX | Size |\n| --- | --- |\n| 1M | 5MB |\n| 983K | 900KB |\n| 262K | 7 |');
+    expect(tables.styled('backgroundColor')).toEqual([
+      [red, ' 262K '], [red, ' 5MB '], [red, ' 7 '], [green, ' 1M '], [green, ' 983K '], [green, ' 900KB '],
+    ]);
+  });
+
+  it('shades date columns blue by age from today, without a scale flip', () => {
+    const day = age => new Date(Date.now() - age * 864e5).toISOString().slice(0, 10);
+    const tables = load_tables(`| Released |\n| --- |\n| ${day(3)} |\n| ${day(20)} x |\n| ${day(60)} |\n| ${day(120)} |\n| ${day(400)} |\n|  |`);
+    expect(tables.styled('backgroundColor').map(([color]) => color)).toEqual(
+      [0.12, 0.25, 0.4, 0.6].map(alpha => `rgba(59,130,246,${alpha})`));
+    expect(tables.hover(0, 3)).toBeUndefined();
+  });
+
   it('offers a scale flip on numeric headers only', () => {
     const tables = load_tables('| Score | Name |\n| ----- | ---- |\n| 10    | a    |\n| 30    | b    |');
     expect(tables.hover(0, 3).contents.value).toMatch(/^Green = higher value\. \[Flip ↕\]\(command:nnyjTables\.flipScale\?/);
