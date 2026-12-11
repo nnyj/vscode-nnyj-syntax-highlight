@@ -116,6 +116,12 @@ def edit_insert_above(text):
   return text.replace("Intro line for A.\n", "Intro line for A.\nInserted one.\nInserted two.\n", 1)
 
 
+# VS Code replaces the lines between the first and last changed line, the table in between keeps its line and text
+def edit_swap_sections(text):
+  return (text.replace("## Section A\n", "## Section B moved\n", 1)
+    .replace("## Section B\n", "## Section A moved\n", 1))
+
+
 def edit_add_table(text):
   return text.replace("line b2\n", "line b2\n\n| K | V |\n| - | - |\n| x | 1 |\n| y | 2 |\n\n", 1)
 
@@ -133,6 +139,7 @@ EDIT_MATRIX = {
   "append_row": edit_append_row,
   "rewrite_same": edit_rewrite_same,
   "insert_above": edit_insert_above,
+  "swap_sections": edit_swap_sections,
   "add_table": edit_add_table,
   "delete_table": edit_delete_table,
   "reset": edit_reset,

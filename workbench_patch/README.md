@@ -19,5 +19,5 @@ It wraps the proposed `editorInsets` API, which the Marketplace rejects, so it s
 
 ## Inset check
 
-- `python inset_check/inset_check.py` runs 42 checks in a VS Code instance on a hidden desktop, Windows only, needs `playwright`.
+- `python inset_check/inset_check.py` runs 44 checks in a VS Code instance on a hidden desktop, Windows only, needs `playwright`.
 - Build `dist/` first. `--code-exe` runs a copied install instead of the user install.

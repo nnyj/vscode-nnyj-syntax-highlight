@@ -33,6 +33,7 @@ export function registerEventHandlers(
       decorator.updateDecorationsForSelection(event.kind);
     }),
     vscode.workspace.onDidChangeTextDocument((event) => {
+      decorator.tableCoordinator.documentChanged(event);
       // Debounced, then redraws the document's other editors too
       if (event.document === vscode.window.activeTextEditor?.document) {
         decorator.updateDecorationsForDocument(event);

@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { commands, Event, extensions, TextEditor, ViewColumn, Webview, WebviewOptions, window, workspace } from 'vscode';
+import { commands, Event, extensions, TextDocumentContentChangeEvent, TextEditor, ViewColumn, Webview, WebviewOptions, window, workspace } from 'vscode';
 import { getEditorLineHeight } from '../mermaid/mermaid-renderer';
 import { logWarn } from '../logging';
 
@@ -84,6 +84,23 @@ export class EditorInsets {
     }
     for (const [key, spec] of wanted) {
       if (!entry.insets.has(key) && !this.create(editor, entry.insets, key, spec)) return;
+    }
+  }
+
+  /**
+   * Disposes insets whose hidden rows a content change touched, the next sync creates them again.
+   * VS Code reloads a file changed on disk as one replace of the lines between the first and last changed line.
+   * A table in there can keep its line and text, so its key, while the patch's rows decoration collapses.
+   */
+  dropTouched(editor: TextEditor, changes: readonly TextDocumentContentChangeEvent[]): void {
+    const insets = this.editors.get(editor)?.insets;
+    if (!insets) return;
+    for (const [key, live] of insets) {
+      const last = live.spec.line + (live.spec.hiddenRows ?? 0);
+      if (changes.some(change => change.range.start.line <= last && change.range.end.line > live.spec.line)) {
+        insets.delete(key);
+        live.inset.dispose();
+      }
     }
   }
 

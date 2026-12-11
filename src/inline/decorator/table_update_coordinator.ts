@@ -1,4 +1,4 @@
-import { commands, env, Position, Selection, TextEditor, TextEditorSelectionChangeEvent, TextEditorSelectionChangeKind, Uri, window } from 'vscode';
+import { commands, env, Position, Selection, TextDocumentChangeEvent, TextEditor, TextEditorSelectionChangeEvent, TextEditorSelectionChangeKind, Uri, window } from 'vscode';
 import { readFileSync } from 'fs';
 import { readFile, stat } from 'fs/promises';
 import { join } from 'path';
@@ -102,6 +102,13 @@ export class TableUpdateCoordinator {
     }
     this.insetsFor(editor).sync(editor, wanted);
     editor.setDecorations(this.hideHeader, rendered.map(block => editor.document.lineAt(block.startLine).range));
+  }
+
+  /** Call before the render of a content change. */
+  documentChanged(event: TextDocumentChangeEvent): void {
+    for (const [editor, insets] of this.insets) {
+      if (editor.document === event.document) insets.dropTouched(editor, event.contentChanges);
+    }
   }
 
   clear(editor: TextEditor): void {
