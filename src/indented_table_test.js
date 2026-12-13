@@ -155,15 +155,37 @@ describe('table cell levels', () => {
   it('scales a K, M, B or T suffix right after the number', () => {
     const tables = load_tables('| CTX | Size |\n| --- | --- |\n| 1M | 5MB |\n| 983K | 900KB |\n| 262K | 7 |');
     expect(tables.styled('backgroundColor')).toEqual([
-      [red, ' 262K '], [red, ' 5MB '], [red, ' 7 '], [green, ' 1M '], [green, ' 983K '], [green, ' 900KB '],
+      [red, ' 262K '], [red, ' 5MB '], [yellow, ' 983K '], [yellow, ' 7 '], [green, ' 1M '], [green, ' 900KB '],
     ]);
   });
 
-  it('shades date columns blue by age from today, without a scale flip', () => {
+  it('puts yellow at the column median of a skewed column', () => {
+    const { levels } = table_levels.cellLevels(['A'], [['0.1'], ['0.1'], ['1'], ['2'], ['8']]);
+    expect(levels.map(([level]) => level)).toEqual([0, 0, 10, 11, 20]);
+  });
+
+  it('gives the median red when it equals the minimum, and flips with a down arrow', () => {
+    const { levels } = table_levels.cellLevels(['A', 'B ↓'], [['1', '1'], ['1', '1'], ['5', '5']]);
+    expect(levels).toEqual([[0, 20], [0, 20], [20, 0]]);
+  });
+
+  it('maps circles to levels 0, 10 and 20', () => {
+    const { levels } = table_levels.cellLevels(['A'], [['🔴'], ['🟡'], ['🟢']]);
+    expect(levels.map(([level]) => level)).toEqual([0, 10, 20]);
+  });
+
+  it('gives dates levels 21 to 24, nearest last', () => {
     const day = age => new Date(Date.now() - age * 864e5).toISOString().slice(0, 10);
-    const tables = load_tables(`| Released |\n| --- |\n| ${day(3)} |\n| ${day(20)} x |\n| ${day(60)} |\n| ${day(120)} |\n| ${day(400)} |\n|  |`);
+    const { levels } = table_levels.cellLevels(['D'], [[day(300)], [day(120)], [day(60)], [day(10)], [day(400)]]);
+    expect(levels.map(([level]) => level)).toEqual([21, 22, 23, 24, undefined]);
+    expect(table_levels.LEVEL_COLORS).toHaveLength(25);
+  });
+
+  it('shades date columns blue by distance from today, past or future, without a scale flip', () => {
+    const day = age => new Date(Date.now() - age * 864e5).toISOString().slice(0, 10);
+    const tables = load_tables(`| Released |\n| --- |\n| ${day(10)} |\n| ${day(-10)} |\n| ${day(60)} x |\n| ${day(120)} |\n| ${day(300)} |\n| ${day(400)} |\n| ${day(-400)} |\n|  |`);
     expect(tables.styled('backgroundColor').map(([color]) => color)).toEqual(
-      [0.12, 0.25, 0.4, 0.6].map(alpha => `rgba(59,130,246,${alpha})`));
+      [0.12, 0.25, 0.4, 0.6, 0.6].map(alpha => `rgba(59,130,246,${alpha})`));
     expect(tables.hover(0, 3)).toBeUndefined();
   });
 
