@@ -1,9 +1,10 @@
-import { commands, Position, Selection, TextDocumentChangeEvent, TextEditor, TextEditorSelectionChangeEvent, TextEditorSelectionChangeKind, Uri, window } from 'vscode';
+import { commands, Position, Range, Selection, TextDocumentChangeEvent, TextEditor, TextEditorSelectionChangeEvent, TextEditorSelectionChangeKind, Uri, window, workspace, WorkspaceEdit } from 'vscode';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import type { TableBlock } from '../parser';
 import type { MarkdownParseCache } from '../markdown-parse-cache';
 import { cellLevels, LEVEL_COLORS } from '../parser/table_levels';
+import { escapeHtml } from '../parser/tables';
 import { getEditorLineHeight } from '../mermaid/mermaid-renderer';
 import { EditorInsets, InsetSpec, OpenBlocks, visualColumn, workbenchHidesRows } from './editor_insets';
 import { resolveLinkTarget } from '../link-targets';
@@ -27,6 +28,11 @@ export class TableUpdateCoordinator {
   private hidesRows = false;
   private readonly openBlocks = new OpenBlocks();
   private readonly hideHeader = window.createTextEditorDecorationType({ opacity: '0' });
+  /** Inset kept through its own cell edits, by editor: table line and the key it still has. update() re-keys it. */
+  private ownEdits = new Map<TextEditor, { line: number; key: string }>();
+  /** Document of the own edit being applied, its change event keeps the inset. */
+  private applying: unknown;
+  private editQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly parseCache: MarkdownParseCache, private readonly onChange: () => void) {
     void workbenchHidesRows().then(hides => {
@@ -77,16 +83,19 @@ export class TableUpdateCoordinator {
     const lineHeight = getEditorLineHeight();
     const wanted = new Map<string, InsetSpec>();
     const visibleRight = this.visibleRight.get(editor) ?? 0;
+    const own = this.ownEdits.get(editor);
+    this.ownEdits.delete(editor);
     for (const block of rendered) {
       const header = editor.document.lineAt(block.startLine);
       const indent = visualColumn(editor, block.startLine, header.firstNonWhitespaceCharacterIndex);
-      const rows = buildTableRows(block);
+      const { rows, cells } = buildTableRows(block);
       const table = `${indent}|${rows}`;
       const measured = this.measuredLines.get(table);
       // Width stays out of the key: the webview follows resizes, only a height measured by an unpatched workbench
       // recreates the inset. The line stays in: VS Code moves a zone on edits above, then puts it back at its
       // creation line on the next fold or wrap change.
-      wanted.set(`${block.startLine}|${measured ?? 0}|${table}`, {
+      const key = `${block.startLine}|${measured ?? 0}|${table}`;
+      const spec: InsetSpec = {
         line: block.startLine,
         lines: measured ?? this.zoneLines.get(table) ?? block.rows.length + 1,
         indent,
@@ -97,7 +106,10 @@ export class TableUpdateCoordinator {
         onClick: cell => this.reveal(editor, block, cell),
         onLink: href => openLink(href, editor.document.uri),
         onVisibleRight: right => this.visibleRight.set(editor, right),
-      });
+        onEdit: (cell, text, save) => this.editCell(editor, block.startLine, key, cell, text, save),
+      };
+      if (own?.line === block.startLine && own.key !== key) this.insetsFor(editor).adopt(editor, own.key, key, spec, { cells });
+      wanted.set(key, spec);
     }
     this.insetsFor(editor).sync(editor, wanted);
     editor.setDecorations(this.hideHeader, rendered.map(block => editor.document.lineAt(block.startLine).range));
@@ -106,7 +118,9 @@ export class TableUpdateCoordinator {
   /** Call before the render of a content change. */
   documentChanged(event: TextDocumentChangeEvent): void {
     for (const [editor, insets] of this.insets) {
-      if (editor.document === event.document) insets.dropTouched(editor, event.contentChanges);
+      if (editor.document === event.document && !(this.applying === event.document && this.ownEdits.has(editor))) {
+        insets.dropTouched(editor, event.contentChanges);
+      }
     }
   }
 
@@ -134,6 +148,27 @@ export class TableUpdateCoordinator {
 
   private measured(table: string, lines: number): void {
     if (remember(this.measuredLines, table, lines)) this.onChange();
+  }
+
+  /**
+   * Replaces the source text of one cell. Positions come from the current parse, edits run one at a time, so a
+   * second edit before the next render hits the right range. The inset stays, update() re-keys it.
+   */
+  private editCell(editor: TextEditor, line: number, key: string, cell: string, text: string, save: boolean): void {
+    this.editQueue = this.editQueue.then(async () => {
+      const [row, column] = cell.split(',').map(Number);
+      const block = this.parseCache.get(editor.document).tableBlocks.find(table => table.startLine === line);
+      const target = block?.rows[row]?.[column];
+      if (!target) return;
+      const edit = new WorkspaceEdit();
+      edit.replace(editor.document.uri, new Range(target.line, target.character, target.line, target.character + target.text.length),
+        text.trim().replace(/(?<!\\)\|/g, '\\|'));
+      // The oldest key stays: the inset keeps it until the next render
+      if (!this.ownEdits.has(editor)) this.ownEdits.set(editor, { line, key });
+      this.applying = editor.document;
+      const applied = await Promise.resolve(workspace.applyEdit(edit)).finally(() => this.applying = undefined);
+      if (applied && save) await editor.document.save();
+    }).catch(error => logWarn('Table cell edit failed', error));
   }
 
   /** Clicked cell gets the cursor and focus, the selection change then shows the source. */
@@ -164,19 +199,23 @@ function remember(cache: Map<string, number>, key: string, lines: number): boole
   return true;
 }
 
-function buildTableRows(block: TableBlock): string {
+/** Table rows html, and per cell in document order its html, source text and style, for an inset kept through an edit. */
+function buildTableRows(block: TableBlock): { rows: string; cells: { html: string; source: string; style: string }[] } {
   const [header, ...body] = block.rows;
   const { levels } = cellLevels(header.map(cell => cell.text), body.map(row => row.map(cell => cell.text)));
-  return block.rows.map((cells, row) => {
+  const cells: { html: string; source: string; style: string }[] = [];
+  const rows = block.rows.map((row_cells, row) => {
     const tag = row === 0 ? 'th' : 'td';
-    return '<tr>' + cells.map((cell, column) => {
+    return '<tr>' + row_cells.map((cell, column) => {
       const align = block.align[column];
       const level = row > 0 ? levels[row - 1][column] : undefined;
       const style = (align ? `text-align: ${align};` : '') +
         (level !== undefined ? `background: ${LEVEL_COLORS[level]};` : '');
-      return `<${tag} data-cell="${row},${column}"${style ? ` style="${style}"` : ''}>${cell.html}</${tag}>`;
+      cells.push({ html: cell.html, source: cell.text, style });
+      return `<${tag} data-cell="${row},${column}" data-source="${escapeHtml(cell.text)}"${style ? ` style="${style}"` : ''}>${cell.html}</${tag}>`;
     }).join('') + '</tr>';
   }).join('');
+  return { rows, cells };
 }
 
 /** visibleRight 0 = not measured yet, the table then spans the zone until the webview measures it. */

@@ -914,7 +914,7 @@ export class MarkdownParser {
         const astCell = row.children[i] as TableCell | undefined;
         rowCells.push({
           text: rawCell.trim(),
-          html: astCell ? cellToHtmlHelper(astCell) : escapeHtmlHelper(rawCell.trim()),
+          html: astCell ? cellToHtmlHelper(astCell, text) : escapeHtmlHelper(rawCell.trim()),
           line: rowLine,
           character: pipes[i] + 1 + rawCell.length - rawCell.trimStart().length - lineStart,
         });

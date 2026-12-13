@@ -124,4 +124,4 @@ function css_for_notebook(css) {
   return css.replace(/\.vscode-dark /g, ':host-context(.vscode-dark) ');
 }
 
-module.exports = { preview_highlight, css_for_notebook };
+module.exports = { preview_highlight, css_for_notebook, find_next };

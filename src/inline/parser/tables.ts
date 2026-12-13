@@ -41,8 +41,36 @@ export function escapeHtml(text: string): string {
   return text.replace(/[&<>"]/g, char => HTML_ESCAPES[char]);
 }
 
+// Rules of the markdown preview spans, one copy for the preview and the inset
+const { find_next } = require('../../preview_highlight');
+
+/**
+ * Text as html with the preview spans that the editor grammars color: arrow, bracket, colon, highlight. A cell never
+ * starts its line, so line start rules and comments stay off, as in the editor. Brackets pair within one text node.
+ */
+function highlightText(text: string): string {
+  let html = '';
+  let pos = 0;
+  let open = 0;
+  for (let next = find_next(text, 0, false); next; next = find_next(text, pos, false)) {
+    const { rule: { name }, match } = next;
+    html += escapeHtml(text.slice(pos, match.index));
+    pos = match.index + match[0].length;
+    if (name === 'bracket_open') {
+      open++;
+      html += '<span class="nnyj-bracket">(';
+    } else if (name === 'bracket_close') {
+      html += open > 0 ? ')</span>' : ')';
+      open = Math.max(0, open - 1);
+    } else {
+      html += `<span class="nnyj-${name}">${name === 'highlight' ? highlightText(match[1]) : escapeHtml(match[0])}</span>`;
+    }
+  }
+  return html + escapeHtml(text.slice(pos)) + '</span>'.repeat(open);
+}
+
 /** Cell content as inline html for the wrapped table inset. Raw html is escaped except `<br>`. */
-export function cellToHtml(cell: TableCell): string {
+export function cellToHtml(cell: TableCell, source: string): string {
   const walk = (node: Node): string => {
     const value = (node as { value?: string }).value ?? '';
     const children = () => ((node as { children?: Node[] }).children ?? []).map(walk).join('');
@@ -50,7 +78,9 @@ export function cellToHtml(cell: TableCell): string {
       case 'inlineCode':
         return `<code>${escapeHtml(value)}</code>`;
       case 'strong':
-        return `<strong>${children()}</strong>`;
+        // The editor grammar colors `__x__` as highlight, remark parses it as strong
+        return source[node.position?.start.offset ?? 0] === '_' ? `<strong class="nnyj-highlight">${children()}</strong>`
+          : `<strong>${children()}</strong>`;
       case 'emphasis':
         return `<em>${children()}</em>`;
       case 'delete':
@@ -65,6 +95,8 @@ export function cellToHtml(cell: TableCell): string {
         return '<br>';
       case 'html':
         return /^<br\s*\/?>$/i.test(value) ? '<br>' : escapeHtml(value);
+      case 'text':
+        return highlightText(value);
       default:
         return value ? escapeHtml(value) : children();
     }

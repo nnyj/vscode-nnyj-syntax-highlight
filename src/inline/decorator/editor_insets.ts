@@ -23,6 +23,7 @@ export type InsetSpec = {
   onClick?: (cell: string) => void;
   onLink?: (href: string) => void;
   onVisibleRight?: (right: number) => void;
+  onEdit?: (cell: string, text: string, save: boolean) => void;
   hiddenRows?: number;
 };
 
@@ -106,6 +107,17 @@ export class EditorInsets {
     }
   }
 
+  /** Moves the inset at key `from` to key `to` with a new spec and posts `message` to it, so an own edit keeps the webview. */
+  adopt(editor: TextEditor, from: string, to: string, spec: InsetSpec, message: unknown): void {
+    const insets = this.editors.get(editor)?.insets;
+    const live = insets?.get(from);
+    if (!insets || !live) return;
+    insets.delete(from);
+    live.spec = spec;
+    insets.set(to, live);
+    live.inset.webview.postMessage(message).then(undefined, () => undefined);
+  }
+
   private create(editor: TextEditor, insets: Map<string, LiveInset>, key: string, spec: InsetSpec): boolean {
     const patch_extension = extensions.getExtension<WorkbenchPatchApi>(WORKBENCH_PATCH_ID);
     if (!patch_extension) return false;
@@ -129,14 +141,19 @@ export class EditorInsets {
     inset.webview.html = buildInsetHtml(spec);
     const live: LiveInset = { inset, spec };
     let scroll_remainder = 0;
-    type InsetMessage = { delta?: number; height?: number; zoneHeight?: number; cell?: string; link?: string; visibleRight?: number };
+    type InsetMessage = { delta?: number; height?: number; zoneHeight?: number; cell?: string; link?: string; visibleRight?: number; edit?: string; text?: string; save?: boolean; focusEditor?: boolean };
     inset.webview.onDidReceiveMessage((message: InsetMessage) => {
       live.missed = 0;
+      // live.spec, since adopt() can replace the spec
+      const { spec } = live;
       if (message.zoneHeight !== undefined) return spec.onZoneHeight?.(message.zoneHeight);
       if (message.height !== undefined) return spec.onHeight?.(message.height);
       if (message.link !== undefined) return spec.onLink?.(message.link);
       if (message.visibleRight !== undefined) return spec.onVisibleRight?.(message.visibleRight);
       if (message.cell !== undefined) return spec.onClick?.(message.cell);
+      if (message.edit !== undefined) return spec.onEdit?.(message.edit, message.text ?? '', !!message.save);
+      // A focused webview outside a cell edit takes keys such as Ctrl+Z without acting on them
+      if (message.focusEditor) return void window.showTextDocument(editor.document, { viewColumn: editor.viewColumn });
       if (message.delta === undefined) return;
       const lineHeight = getEditorLineHeight();
       scroll_remainder += message.delta;
@@ -146,11 +163,13 @@ export class EditorInsets {
       void commands.executeCommand('editorScroll', { to: lines > 0 ? 'down' : 'up', by: 'line', value: Math.abs(lines) });
     });
     inset.onDidDispose(() => {
-      if (insets.get(key) !== live) return;
-      insets.delete(key);
+      // Looked up, since adopt() can move the inset to another key
+      const current = [...insets].find(([, other]) => other === live)?.[0];
+      if (current === undefined) return;
+      insets.delete(current);
       // Disposed by VS Code, not by sync: render once more while the editor shows
-      if (window.visibleTextEditors.includes(editor) && !this.rerendered.has(key)) {
-        this.rerendered.add(key);
+      if (window.visibleTextEditors.includes(editor) && !this.rerendered.has(current)) {
+        this.rerendered.add(current);
         this.onChange();
       }
     });
@@ -295,12 +314,98 @@ function buildInsetHtml(spec: InsetSpec): string {
         const cell = target?.closest('[data-cell]');
         if (cell && detail === 2) vscode.postMessage({ cell: cell.dataset.cell });
       };
-      addEventListener('click', event => handle_click(event.target, event.detail));
+      // Native clicks while a cell edits select text, see zoneEditing
+      addEventListener('click', event => { if (!editing) handle_click(event.target, event.detail); });
       // Patched workbench relays presses as zoneMouse, since the zone never takes the mouse itself
       if (document.querySelector('[data-cell]')) vscode.postMessage({ zoneMouse: true });
       let anchor;
+      // A pressed cell turns editable with its source text. Enter or blur posts the text, Escape drops it,
+      // Tab / Shift+Tab commit and edit the next / previous cell. Keys in the cell stay in the webview, Ctrl+S commits
+      // with save, a forwarded Ctrl+S would save before the edit lands. While a cell edits, zoneEditing makes the
+      // patched workbench give this iframe the mouse, so caret, drag selection and double click are native.
+      let editing;
+      const start_edit = cell => {
+        commit();
+        editing = cell;
+        cell.dataset.html = cell.innerHTML;
+        cell.textContent = cell.dataset.source;
+        cell.contentEditable = 'true';
+        cell.focus();
+        vscode.postMessage({ zoneEditing: true });
+      };
+      const commit = (keep, save, focus_editor) => {
+        const cell = editing;
+        if (!cell) return;
+        editing = undefined;
+        cell.contentEditable = 'false';
+        vscode.postMessage({ zoneEditing: false, focusEditor: focus_editor });
+        const text = cell.textContent.replace(/\\s*\\n\\s*/g, ' ');
+        if (keep !== false && text !== cell.dataset.source) vscode.postMessage({ edit: cell.dataset.cell, text, save });
+        else cell.innerHTML = cell.dataset.html;
+      };
+      addEventListener('focusout', event => { if (event.target === editing && !dragging_out) commit(); });
+      // A drag from the editing cell over other cells selects across cells: the cell stops being editable, so the native
+      // selection can leave it. The release commits and posts the selection for Ctrl+C, as a relayed drag does. The
+      // anchor moves beside the cell, since the commit replaces the cell's nodes.
+      let dragging_out;
+      addEventListener('mousemove', event => {
+        if (!editing || dragging_out || !(event.buttons & 1) || editing.contains(event.target)) return;
+        dragging_out = editing;
+        editing.contentEditable = 'false';
+      }, true);
+      addEventListener('mouseup', () => {
+        const cell = dragging_out;
+        if (!cell) return;
+        dragging_out = undefined;
+        const selection = getSelection();
+        const index = [...cell.parentNode.children].indexOf(cell);
+        const forward = cell.compareDocumentPosition(selection.focusNode) & Node.DOCUMENT_POSITION_FOLLOWING;
+        selection.setBaseAndExtent(cell.parentNode, forward ? index : index + 1, selection.focusNode, selection.focusOffset);
+        commit(true, false, true);
+        vscode.postMessage({ zoneSelection: selection.toString() });
+      }, true);
+      // Native presses arrive only while a cell edits
+      addEventListener('mousedown', event => {
+        const cell = event.target.closest?.('[data-source]');
+        if (cell && cell !== editing) start_edit(cell);
+      }, true);
+      addEventListener('keydown', event => {
+        if (!editing || !editing.contains(event.target)) return;
+        const save = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's';
+        if (event.key === 'Enter' || save) {
+          event.preventDefault();
+          commit(true, save, true);
+        } else if (event.key === 'Escape') {
+          commit(false, false, true);
+        } else if (event.key === 'Tab') {
+          event.preventDefault();
+          const cells = [...document.querySelectorAll('[data-source]')];
+          const next = cells[cells.indexOf(editing) + (event.shiftKey ? -1 : 1)];
+          if (!next) commit();
+          else {
+            start_edit(next);
+            getSelection().selectAllChildren(next);
+          }
+        }
+        // Capture phase, so this runs before the window listener of the webview host that forwards keys to VS Code
+        event.stopPropagation();
+      }, true);
       addEventListener('message', event => {
         if (event.data?.ping) return vscode.postMessage({ pong: true });
+        // Own edit applied: the extension kept this inset and sends every cell in document order
+        const cells = event.data?.cells;
+        if (cells) {
+          document.querySelectorAll('[data-cell]').forEach((element, index) => {
+            const update = cells[index];
+            if (!update) return;
+            element.dataset.source = update.source;
+            element.style.cssText = update.style;
+            if (element === editing) element.dataset.html = update.html;
+            // Unchanged cells keep their nodes, so a selection in them stays
+            else if (element.innerHTML !== update.html) element.innerHTML = update.html;
+          });
+          return;
+        }
         const mouse = event.data?.zoneMouse;
         if (!mouse) return;
         const selection = getSelection();
@@ -313,10 +418,18 @@ function buildInsetHtml(spec: InsetSpec): string {
         } else if (mouse.type === 'move' && anchor && caret) {
           selection.setBaseAndExtent(anchor.startContainer, anchor.startOffset, caret.startContainer, caret.startOffset);
         } else if (mouse.type === 'up') {
+          if (!anchor) return;
           anchor = undefined;
           const text = selection.toString();
           vscode.postMessage({ zoneSelection: text });
-          if (!text) handle_click(document.elementFromPoint(mouse.x, mouse.y), mouse.detail);
+          // A click on a cell edits it with the caret at the click, a drag keeps its selection for Ctrl+C
+          const target = document.elementFromPoint(mouse.x, mouse.y);
+          const cell = !text && !target?.closest('[data-href]') && target?.closest('[data-source]');
+          if (!cell) return text || handle_click(target, mouse.detail);
+          start_edit(cell);
+          const point = document.caretRangeFromPoint(mouse.x, mouse.y);
+          if (point && cell.contains(point.startContainer)) selection.collapse(point.startContainer, point.startOffset);
+          else selection.collapse(cell, cell.childNodes.length);
         }
       });
       if (sized) {

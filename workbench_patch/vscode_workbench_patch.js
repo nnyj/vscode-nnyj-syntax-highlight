@@ -54,6 +54,8 @@ const patches = [
 //     stalls once the iframe moves away from the pointer, so the iframe never takes the mouse itself.
 //   zoneSelection: selected text, Ctrl+C copies it while set. A press outside the zone, any other key and an editor
 //     selection change clear it.
+//   zoneEditing: true while a table cell edits in the webview, the iframe then takes the mouse itself, so caret,
+//     drag selection and double click are native. The wheel then goes to the iframe, which forwards it.
 // Every zone listens on the shared editor node, only the zone holding the selection acts on a key or copy.
 // Html with data-zone-rows="N" hides the N lines below the zone line, the rows of a Markdown table, see create_table_rows.
 // Read from the html, not a message, so the rows hide in the frame the zone shows.
@@ -68,7 +70,7 @@ function zone_bridge(zone, webview) {
   if (!host_document.getElementById("nnyj-inset-zone-style")) {
     const style = host_document.createElement("style")
     style.id = "nnyj-inset-zone-style"
-    style.textContent = ".nnyj-inset-zone iframe { pointer-events: none !important; }"
+    style.textContent = ".nnyj-inset-zone:not(.nnyj-inset-editing) iframe { pointer-events: none !important; }"
     host_document.head.appendChild(style)
   }
   let relay = false
@@ -176,6 +178,10 @@ function zone_bridge(zone, webview) {
     }
     if (message.zoneMouse) relay = true
     if (typeof message.zoneSelection === "string") selection = message.zoneSelection
+    if (typeof message.zoneEditing === "boolean") {
+      zone.domNode.classList.toggle("nnyj-inset-editing", message.zoneEditing)
+      zone.domNode.style.pointerEvents = message.zoneEditing ? "" : "none"
+    }
   })
 
   // Hidden table rows of one editor, under one source key that VS Code merges with the folding ranges.

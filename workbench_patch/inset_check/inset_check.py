@@ -237,6 +237,47 @@ SAMPLER_STOP_JS = "() => { window.__sampling = false; return window.__samples; }
 
 INNER_CONTENT_JS = "() => document.body ? document.body.innerHTML.length : 0"
 
+# Table at line 41 for the cell edit scenarios, the drag selects in "two words here"
+EDIT_ROWS = ["| Name | Value |", "| --- | --- |", "| alpha | one |", "| beta | two words here |", "| gamma | three |",
+  "| Reset layout: shrink sidebar | a -> b ==x== __u__ |"]
+EDIT_HEADER = 41
+EDIT_TEXT = ("".join(f"Line {n} of prose above the table.\n" for n in range(40)) + "\n" + "\n".join(EDIT_ROWS) +
+  "\n\nBelow.\n" + "".join(f"Line {n} of prose below the table.\n" for n in range(40)))
+
+# First inset iframe: src, rect, and whether it holds the mark, set when the argument is true. A new webview lacks it.
+EDIT_ZONE_JS = r"""
+(mark) => {
+  const frame = document.querySelector('.monaco-editor[data-uri$=".md"] .view-zones > div iframe');
+  if (!frame) return null;
+  if (mark) frame.__edit_mark = true;
+  const rect = frame.getBoundingClientRect();
+  return { src: frame.src, left: rect.left, top: rect.top, height: rect.height, marked: frame.__edit_mark === true,
+    editing: !!frame.closest('.nnyj-inset-editing') };
+}
+"""
+
+EDIT_INNER_JS = r"""
+() => ({ cell: document.activeElement?.dataset?.cell ?? null, selection: getSelection().toString(),
+  offset: getSelection().anchorOffset, cells: [...document.querySelectorAll('[data-cell]')].map(cell => cell.textContent) })
+"""
+
+# Per highlight span in a cell: cell, class, text, and whether its color differs from the cell's
+SPANS_JS = r"""
+() => [...document.querySelectorAll('[data-cell] [class^="nnyj-"]')].map(span => [span.closest('[data-cell]').dataset.cell,
+  span.className, span.textContent, getComputedStyle(span).color !== getComputedStyle(span.closest('[data-cell]')).color])
+"""
+
+# Point at character `offset` of a cell's text, at its right edge for -1, inside the inset
+CELL_POINT_JS = r"""
+([cell, offset]) => {
+  const element = document.querySelector(`[data-cell="${cell}"]`);
+  const range = document.createRange();
+  if (offset >= 0) range.setStart(element.firstChild, offset);
+  const rect = offset < 0 ? element.getBoundingClientRect() : range.getClientRects()[0] ?? range.getBoundingClientRect();
+  return { x: offset < 0 ? rect.right - 4 : rect.left, y: rect.top + rect.height / 2 };
+}
+"""
+
 results = []
 
 
@@ -411,16 +452,17 @@ class Instance:
         sizes.append(self.zone_body_size(zone["src"]))
     return sizes
 
-  def zone_body_size(self, src):
+  def inner_frame(self, src):
+    """Content frame of the webview iframe with `src`."""
     webview_id = src.split("id=")[-1].split("&")[0]
-    for frame in self.page.frames:
-      if frame.url.startswith("vscode-webview://") and webview_id in frame.url:
-        for child in frame.child_frames:
-          try:
-            return child.evaluate(INNER_CONTENT_JS)
-          except Exception:
-            return 0
-    return 0
+    return next((child for frame in self.page.frames if frame.url.startswith("vscode-webview://") and webview_id in frame.url
+      for child in frame.child_frames), None)
+
+  def zone_body_size(self, src):
+    try:
+      return self.inner_frame(src).evaluate(INNER_CONTENT_JS)
+    except Exception:
+      return 0
 
 
 def table_ranges(text):
@@ -914,12 +956,198 @@ def check_mermaid(vsc):
   report("mermaid double click opens the diagram tab", bool(tab), "a Mermaid preview tab", f"tab {tab}")
 
 
+def edit_zone(vsc, mark=False):
+  return vsc.page.evaluate(EDIT_ZONE_JS, mark)
+
+
+def edit_inner(vsc):
+  """Active cell, selection and cell texts in the inset, {} while it has no webview."""
+  try:
+    return vsc.inner_frame(edit_zone(vsc)["src"]).evaluate(EDIT_INNER_JS)
+  except Exception:
+    return {}
+
+
+def edit_rows(vsc, path):
+  return vsc.editor_info(path)["text"].split("\n")[EDIT_HEADER:EDIT_HEADER + len(EDIT_ROWS)]
+
+
+def cell_point(vsc, cell, offset=-1):
+  zone = edit_zone(vsc)
+  point = vsc.inner_frame(zone["src"]).evaluate(CELL_POINT_JS, [cell, offset])
+  return zone["left"] + point["x"], zone["top"] + point["y"]
+
+
+def drag(vsc, start, end):
+  vsc.page.mouse.move(*start)
+  vsc.page.mouse.down()
+  for step in range(1, 11):
+    vsc.page.mouse.move(start[0] + (end[0] - start[0]) * step / 10, start[1] + (end[1] - start[1]) * step / 10)
+  vsc.page.mouse.up()
+
+
+def click_cell(vsc, cell, offset=-1):
+  """Clicks a cell and waits until it edits and the zone takes the mouse, returns the caret offset."""
+  vsc.page.mouse.click(*cell_point(vsc, cell, offset))
+  wait_for(lambda: edit_zone(vsc)["editing"], bool, 2)
+  return wait_for(lambda: edit_inner(vsc), lambda value: value.get("cell") == cell, 2).get("offset")
+
+
+def open_edit_table(vsc):
+  """Table in the middle of the viewport, cursor above it, the inset iframe marked."""
+  vsc.close_all()
+  path = vsc.new_file(EDIT_TEXT)
+  vsc.open_file(path, 2)
+  vsc.focus_editor()
+  vsc.ext(f"""vscode.window.activeTextEditor.revealRange(new vscode.Range({EDIT_HEADER}, 0, {EDIT_HEADER}, 0),
+    vscode.TextEditorRevealType.InCenter); return 1""")
+  wait_for(lambda: edit_inner(vsc).get("cells"), bool, 10)
+  time.sleep(0.5)
+  edit_zone(vsc, True)
+  return path
+
+
+def check_edit_drag(vsc):
+  """A click edits the cell with the caret at the click. Then the cell takes the mouse: a drag selects, typing replaces
+  it, a double click selects a word."""
+  path = open_edit_table(vsc)
+  offset = click_cell(vsc, "2,1", 4)
+  (x0, y), (x1, _) = cell_point(vsc, "2,1", 0), cell_point(vsc, "2,1", 9)
+  drag(vsc, (x0 + 1, y), (x1, y))
+  selected = edit_inner(vsc).get("selection")
+  vsc.page.keyboard.type("X")
+  vsc.page.mouse.dblclick(cell_point(vsc, "2,1", 4)[0] + 3, y)
+  state = wait_for(lambda: edit_inner(vsc), lambda value: value.get("selection") == "here", 1)
+  # A click on another cell commits this one and edits that one
+  click_cell(vsc, "3,0")
+  row = wait_for(lambda: edit_rows(vsc, path)[3], lambda row: row == "| beta | X here |", 3)
+  report("edit click on other cell commits", row == "| beta | X here |" and edit_inner(vsc).get("cell") == "3,0",
+    "row X here, editing 3,0", f"row {row!r}, editing {edit_inner(vsc).get('cell')}")
+  report("edit click caret, drag selects, typing replaces it", offset == 4 and selected == "two words" and state.get("cells", [])[5:6] == ["X here"]
+    and state.get("selection") == "here", "caret 4, drag 'two words', cell 'X here', double click 'here'",
+    f"caret {offset}, drag {selected!r}, {state}")
+  vsc.page.keyboard.press("Escape")
+
+
+def check_edit_in_place(vsc):
+  """A commit keeps the webview: no frame without the table, the zone grows and shrinks with the cell."""
+  path = open_edit_table(vsc)
+  height = edit_zone(vsc)["height"]
+  for key, text, taller in (("End", " long" * 60, True), ("Control+a", "3", False)):
+    click_cell(vsc, "3,1")
+    vsc.page.keyboard.press(key)
+    vsc.page.keyboard.type(text)
+    vsc.page.evaluate(SAMPLER_JS, path.name)
+    vsc.page.keyboard.press("Enter")
+    cell = "three" + text if taller else text
+    rows = wait_for(lambda: edit_rows(vsc, path), lambda rows: rows[4] == f"| gamma | {cell} |", 3)
+    time.sleep(1)
+    gaps = sum(1 for sample in vsc.page.evaluate(SAMPLER_STOP_JS) if sample["zones"] == 0)
+    zone, cells = edit_zone(vsc), edit_inner(vsc).get("cells", [])
+    resized = zone["height"] > height + 20 if taller else abs(zone["height"] - height) < 2
+    report(f"edit commit {'grows' if taller else 'shrinks'} zone in place", rows[4] == f"| gamma | {cell} |"
+      and cells[7:8] == [cell] and zone["marked"] and resized and gaps == 0,
+      "row and inset cell edited, same webview, resized, 0 frames without the table",
+      f"row {rows[4][:30]!r}, cell {cells[7:8]}, same {zone['marked']}, height {height:.0f} -> {zone['height']:.0f}, gaps {gaps}")
+
+
+def check_edit_tab(vsc):
+  """Tab commits and edits the next cell, quick edits in one row still hit their cells."""
+  path = open_edit_table(vsc)
+  click_cell(vsc, "1,1")
+  vsc.page.keyboard.press("Control+a")
+  for text, key in (("A1", "Tab"), ("B1", "Tab"), ("C1", "Enter")):
+    vsc.page.keyboard.type(text)
+    vsc.page.keyboard.press(key)
+  expected = EDIT_ROWS[:2] + ["| alpha | A1 |", "| B1 | C1 |"] + EDIT_ROWS[4:]
+  rows = wait_for(lambda: edit_rows(vsc, path), lambda rows: rows == expected, 3)
+  report("edit Tab chain", rows == expected and edit_zone(vsc)["marked"], f"{expected[2:4]}, same webview",
+    f"{rows[2:4]}, same {edit_zone(vsc)['marked']}")
+
+
+def check_edit_undo(vsc):
+  """Enter gives the editor focus, Ctrl+Z then undoes the edit in the document and the inset."""
+  path = open_edit_table(vsc)
+  click_cell(vsc, "1,1")
+  vsc.page.keyboard.press("End")
+  vsc.page.keyboard.type("U")
+  vsc.page.keyboard.press("Enter")
+  wait_for(lambda: edit_rows(vsc, path)[2], lambda row: row == "| alpha | oneU |", 3)
+  time.sleep(0.5)
+  vsc.page.keyboard.press("Control+z")
+  rows = wait_for(lambda: edit_rows(vsc, path), lambda rows: rows == EDIT_ROWS, 3)
+  cells = wait_for(lambda: edit_inner(vsc).get("cells", []), lambda cells: cells[3:4] == ["one"], 3)
+  report("edit Ctrl+Z undoes", rows == EDIT_ROWS and cells[3:4] == ["one"], "row and inset cell 'one'", f"{rows[2]!r}, {cells[3:4]}")
+
+
+def check_edit_wheel_click_out(vsc):
+  """The wheel over an editing cell scrolls the editor, a click on a line commits and moves the cursor there."""
+  path = open_edit_table(vsc)
+  top = vsc.editor_info(path)["visible"][0][0]
+  click_cell(vsc, "1,1")
+  vsc.page.keyboard.press("End")
+  vsc.page.keyboard.type("O")
+  for _ in range(5):
+    vsc.page.mouse.wheel(0, 60)
+    time.sleep(0.05)
+  scrolled = wait_for(lambda: vsc.editor_info(path)["visible"][0][0], lambda line: line > top, 2)
+  editing = edit_inner(vsc).get("cell")
+  below = vsc.page.evaluate("""() => { const line = [...document.querySelectorAll('.view-line')]
+    .find(line => line.textContent.startsWith('Below.')).getBoundingClientRect(); return [line.left + 20, line.top + 5]; }""")
+  vsc.page.mouse.click(*below)
+  info = wait_for(lambda: vsc.editor_info(path), lambda info: "| alpha | oneO |" in info["text"], 3)
+  line = EDIT_HEADER + len(EDIT_ROWS) + 1
+  report("edit wheel scrolls, click out commits", scrolled > top and editing == "1,1" and "| alpha | oneO |" in info["text"]
+    and info["active"][0] == line, f"top > {top} while editing 1,1, row oneO, cursor line {line}",
+    f"top {scrolled}, editing {editing}, oneO {'| alpha | oneO |' in info['text']}, cursor {info['active']}")
+
+
+def check_edit_copy_cells(vsc):
+  """A drag from one cell into the next row selects across cells, Ctrl+C copies them as tab separated rows. A drag out
+  of an editing cell commits it and selects the same way."""
+  for start, typed in (("cell", ""), ("editing cell", ""), ("changed editing cell", "N")):
+    path = open_edit_table(vsc)
+    if start != "cell":
+      click_cell(vsc, "1,0")
+      vsc.page.keyboard.type(typed)
+    drag(vsc, cell_point(vsc, "1,0", 0), cell_point(vsc, "2,1", 3))
+    row = wait_for(lambda: edit_rows(vsc, path)[2], lambda row: row == f"| alpha{typed} | one |", 3)
+    time.sleep(0.5)
+    state = edit_inner(vsc)
+    before = vsc.ext("return await vscode.env.clipboard.readText()")
+    vsc.page.keyboard.press("Control+c")
+    copied = vsc.ext(f"""const text = await vscode.env.clipboard.readText()
+      await vscode.env.clipboard.writeText({json.dumps(before)}); return text""")
+    expected = f"alpha{typed}\tone\nbeta\ttwo"
+    report(f"edit drag from {start} copies TSV", copied == expected and state.get("selection") == expected
+      and state.get("cell") is None and row == f"| alpha{typed} | one |", f"copied and highlighted {expected!r}, not editing, row alpha{typed}",
+      f"copied {copied!r}, highlighted {state.get('selection')!r}, editing {state.get('cell')}, row {row!r}")
+
+
+def check_edit_highlight(vsc):
+  """Cells get the editor's colon, arrow and highlight colors, also after an in-place edit."""
+  open_edit_table(vsc)
+  spans = lambda: [tuple(span) for span in vsc.inner_frame(edit_zone(vsc)["src"]).evaluate(SPANS_JS)]
+  expected = {("4,0", "nnyj-colon", "Reset layout:", True), ("4,1", "nnyj-arrow", "->", True),
+    ("4,1", "nnyj-highlight", "x", True), ("4,1", "nnyj-highlight", "u", True)}
+  seen = spans()
+  click_cell(vsc, "3,1")
+  vsc.page.keyboard.press("Control+a")
+  vsc.page.keyboard.type("p -> q")
+  vsc.page.keyboard.press("Enter")
+  edited = wait_for(spans, lambda value: ("3,1", "nnyj-arrow", "->", True) in value, 3)
+  report("edit cells highlighted", expected <= set(seen) and ("3,1", "nnyj-arrow", "->", True) in edited and edit_zone(vsc)["marked"],
+    f"{sorted(expected)}, then 3,1 arrow in the same webview", f"{seen}, after edit {edited}")
+
+
 SCENARIOS = [
   check_render, check_cursor_in_out, check_external_edits, check_background_scroll, check_arrows, check_goto_line,
   check_find_opens, check_folding, check_alt_click_fold_others, check_broken_table, check_above_viewport, check_split,
   check_drag_select,
   check_drag_diff,
   check_mermaid,
+  check_edit_drag, check_edit_in_place, check_edit_tab, check_edit_undo, check_edit_wheel_click_out,
+  check_edit_copy_cells, check_edit_highlight,
 ]
 
 

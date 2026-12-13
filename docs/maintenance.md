@@ -63,6 +63,19 @@
   - `EditorInsets` pings each inset every second and recreates an inset that misses 2 pings.
   - An inset disposed by VS Code triggers one more render per key while its editor shows.
   - A wheel gesture stays routed to the inset iframe after it scrolls away from the pointer. Insets forward wheel events, which stalls.
+  - The webview posts `zoneHeight`, `zone_bridge` resizes the zone in place. The public API fixes the height at creation.
+  - A zone spans the editor scroll width, so the webview measures the visible width itself.
+
+- Table cell edit:
+  - A click on a cell makes it `contenteditable` with its source text. Enter, Tab or blur posts `edit`, the extension replaces that cell with a `WorkspaceEdit`.
+  - The cell's keydown listener runs in the capture phase and stops propagation. The webview host forwards every other keydown to VS Code.
+  - `Ctrl+S` stays in the webview and the extension saves after the edit is applied. A forwarded `Ctrl+S` saves the old text.
+  - Enter and Escape give focus back to the editor, `Ctrl+Z` does nothing while the iframe has focus.
+  - While a cell edits, the webview posts `zoneEditing` and `zone_bridge` lets that iframe take the mouse.
+  - An inset keeps its webview through its own edit, `EditorInsets.adopt` moves it to the new key and sends the new cell html. Other edits recreate the inset.
+  - A press sets the selection anchor. Release with an empty selection starts editing, release with a selection posts `zoneSelection` for `Ctrl+C`.
+  - A drag out of an editing cell turns off its `contenteditable`, so the native selection leaves the cell. The release commits and posts `zoneSelection`.
+  - Cell colors reuse `find_next` from `src/preview_highlight.js` and `preview/preview.css`, dark themes only.
 
 - Hidden rows, tables and Mermaid diagrams:
   - The inset html holds `data-zone-rows`, `zone_bridge` hides the rows with `setHiddenAreas` under the source `nnyj-table-rows`. Every editor, background and split ones too, hides its own.
@@ -70,7 +83,7 @@
   - A model flush drops the hidden areas, `zone_bridge` sets them again with `force`.
   - A disposed zone's rows show on the next frame, so a zone replaced in the same frame, e.g. after an edit above, leaves no gap. A cursor in the shown rows is revealed.
   - VS Code keeps the scroll top when a zone above the viewport is added, resized or removed. `zone_bridge` scrolls along, so the text stays.
-  - VS Code leaves a cursor in hidden rows, e.g. set by Ctrl+G or Find. A selection with both ends in a table or Mermaid block shows its source.
+  - VS Code leaves a cursor in hidden rows, e.g. set by Ctrl+G or Find. A selection with both ends in a table or Mermaid block shows its source. A selection reaching out of a block keeps the inset, copy takes the source rows.
   - Tables and Mermaid diagrams render as insets only when the running workbench holds the `nnyj-table-rows` marker, read once per extension host by `workbenchHidesRows`.
 
 - Background editors render through `Decorator.redrawUnfocused`. Mermaid render tokens are per editor, so these renders keep the active editor's render.
